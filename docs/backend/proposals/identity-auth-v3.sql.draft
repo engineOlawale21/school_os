@@ -1,0 +1,400 @@
+-- Staged design input: not executable until identity release gates pass.
+-- +goose Up
+-- Identity authentication: registration, login, MFA, recovery, email outbox
+-- Fixed per IDENTITY_AUTH_REVIEW.md findings
+
+-- Schema version bump
+ALTER TABLE platform.schema_version
+    DROP CONSTRAINT schema_version_version_check,
+    ADD CONSTRAINT schema_version_version_check CHECK (version IN (2, 3));
+UPDATE platform.schema_version SET version = 3;
+ALTER TABLE platform.schema_version
+    DROP CONSTRAINT schema_version_version_check,
+    ADD CONSTRAINT schema_version_version_check CHECK (version = 3);
+
+-- Users: add email, verification, auth lock guard
+-- Status: pending (unverified), active (verified), disabled
+ALTER TABLE identity.users
+    DROP CONSTRAINT users_status_check;
+ALTER TABLE identity.users
+    ADD CONSTRAINT users_status_check CHECK (status IN ('pending', 'active', 'disabled')),
+    ADD COLUMN email text,
+    ADD COLUMN email_verified_at timestamptz,
+    ADD COLUMN auth_lock_guard boolean NOT NULL DEFAULT false CHECK (auth_lock_guard = false),
+    ADD CONSTRAINT users_email_normalized CHECK (
+        email IS NULL OR (
+            email = lower(btrim(email))
+            AND length(email) BETWEEN 3 AND 254
+            AND position('@' IN email) > 1
+            AND position('@' IN email) < length(email)
+            AND length(email) - length(replace(email, '@', '')) = 1
+        )
+    ),
+    ADD CONSTRAINT users_email_verification_consistent CHECK (
+        email_verified_at IS NULL OR email IS NOT NULL
+    );
+CREATE UNIQUE INDEX users_email_unique ON identity.users (email) WHERE email IS NOT NULL;
+
+-- Password credentials (Argon2id)
+CREATE TABLE identity.password_credentials (
+    user_id uuid PRIMARY KEY REFERENCES identity.users(id) ON DELETE RESTRICT,
+    password_hash text NOT NULL CHECK (
+        length(password_hash) BETWEEN 50 AND 512
+        AND password_hash LIKE '$argon2id$v=19$m=%'
+    ),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Email verifications (signup, email change)
+CREATE TABLE identity.email_verifications (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
+    token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz,
+    CHECK (expires_at > created_at),
+    CHECK (consumed_at IS NULL OR consumed_at >= created_at)
+);
+CREATE UNIQUE INDEX email_verifications_one_pending
+    ON identity.email_verifications (user_id) WHERE consumed_at IS NULL;
+CREATE INDEX email_verifications_expiry_idx ON identity.email_verifications (expires_at);
+
+-- Login challenges (rate-limited credential verification)
+CREATE TABLE identity.login_challenges (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
+    token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz,
+    failed_attempts smallint NOT NULL DEFAULT 0 CHECK (failed_attempts BETWEEN 0 AND 10),
+    CHECK (expires_at > created_at),
+    CHECK (consumed_at IS NULL OR consumed_at >= created_at)
+);
+CREATE INDEX login_challenges_expiry_idx ON identity.login_challenges (expires_at);
+
+-- TOTP secrets (enabled MFA)
+CREATE TABLE identity.totp_secrets (
+    user_id uuid PRIMARY KEY REFERENCES identity.users(id) ON DELETE RESTRICT,
+    secret_ciphertext bytea NOT NULL CHECK (octet_length(secret_ciphertext) >= 29),
+    enabled_at timestamptz NOT NULL DEFAULT now(),
+    last_accepted_counter bigint NOT NULL DEFAULT -1 CHECK (last_accepted_counter >= -1)
+);
+
+-- TOTP enrollments (pending MFA setup)
+CREATE TABLE identity.totp_enrollments (
+    user_id uuid PRIMARY KEY REFERENCES identity.users(id) ON DELETE RESTRICT,
+    secret_ciphertext bytea NOT NULL CHECK (octet_length(secret_ciphertext) >= 29),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    CHECK (expires_at > created_at)
+);
+CREATE INDEX totp_enrollments_expiry_idx ON identity.totp_enrollments (expires_at);
+
+-- Recovery codes (single-use, for account recovery)
+CREATE TABLE identity.recovery_codes (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
+    code_hash bytea NOT NULL UNIQUE CHECK (octet_length(code_hash) = 32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    consumed_at timestamptz,
+    CHECK (consumed_at IS NULL OR consumed_at >= created_at)
+);
+CREATE INDEX recovery_codes_user_idx ON identity.recovery_codes (user_id);
+
+-- Email outbox (transactional, worker-processed)
+CREATE TABLE identity.email_outbox (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
+    recipient text NOT NULL CHECK (length(recipient) BETWEEN 3 AND 254),
+    template text NOT NULL CHECK (template IN ('identity.email_verification', 'identity.login_alert', 'identity.recovery_code')),
+    payload_ciphertext bytea NOT NULL CHECK (octet_length(payload_ciphertext) >= 29),
+    idempotency_key text NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 200),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    available_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    lease_until timestamptz,
+    delivered_at timestamptz,
+    failed_at timestamptz,
+    last_error_code text CHECK (last_error_code IS NULL OR length(last_error_code) <= 64),
+    CHECK (delivered_at IS NULL OR failed_at IS NULL),
+    CHECK (lease_until IS NULL OR (delivered_at IS NULL AND failed_at IS NULL))
+);
+CREATE INDEX email_outbox_ready_idx
+    ON identity.email_outbox (available_at, created_at)
+    WHERE delivered_at IS NULL AND failed_at IS NULL;
+
+-- Auth rate limits (per action, per key)
+CREATE TABLE identity.auth_rate_limits (
+    key_hash bytea PRIMARY KEY CHECK (octet_length(key_hash) = 32),
+    action text NOT NULL CHECK (action IN ('signup', 'login', 'verify_email', 'totp', 'recovery')),
+    window_started_at timestamptz NOT NULL,
+    attempts integer NOT NULL CHECK (attempts BETWEEN 0 AND 100000),
+    blocked_until timestamptz,
+    CHECK (blocked_until IS NULL OR blocked_until >= window_started_at)
+);
+CREATE INDEX auth_rate_limits_cleanup_idx ON identity.auth_rate_limits (window_started_at);
+
+-- Bootstrap state (single-row, tracks initial operator provisioning)
+CREATE TABLE identity.bootstrap_state (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    completed_at timestamptz,
+    user_id uuid REFERENCES identity.users(id) ON DELETE RESTRICT,
+    CHECK ((completed_at IS NULL) = (user_id IS NULL))
+);
+INSERT INTO identity.bootstrap_state (singleton) VALUES (true);
+
+-- Identity audit events (append-only, separate from general audit)
+CREATE TABLE audit.identity_events (
+    id uuid PRIMARY KEY,
+    actor_user_id uuid NOT NULL REFERENCES identity.users(id) ON DELETE RESTRICT,
+    event_type text NOT NULL CHECK (event_type IN (
+        'identity.user_registered',
+        'identity.email_verified',
+        'identity.session_created',
+        'identity.mfa_enabled',
+        'identity.mfa_disabled',
+        'identity.recovery_code_used',
+        'identity.operator_reset',
+        'identity.admin_bootstrapped'
+    )),
+    subject_id uuid NOT NULL,
+    request_id text NOT NULL CHECK (length(request_id) BETWEEN 1 AND 64),
+    occurred_at timestamptz NOT NULL DEFAULT now(),
+    details jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (octet_length(details::text) <= 2048)
+);
+CREATE INDEX identity_events_actor_time_idx
+    ON audit.identity_events (actor_user_id, occurred_at);
+
+-- RLS Policies
+ALTER TABLE identity.password_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.password_credentials FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.email_verifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.email_verifications FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.login_challenges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.login_challenges FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.totp_secrets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.totp_secrets FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.totp_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.totp_enrollments FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.recovery_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.recovery_codes FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.email_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.email_outbox FORCE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_rate_limits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_rate_limits FORCE ROW LEVEL SECURITY;
+ALTER TABLE audit.identity_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit.identity_events FORCE ROW LEVEL SECURITY;
+
+-- User policies: signup, email verification, session lock
+CREATE POLICY user_auth_lookup ON identity.users FOR SELECT TO schoolos_runtime
+    USING (email = nullif(current_setting('app.auth_email', true), ''));
+CREATE POLICY user_signup ON identity.users FOR INSERT TO schoolos_runtime
+    WITH CHECK (
+        current_setting('app.auth_flow', true) = 'signup'
+        AND id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        AND status = 'pending'
+        AND email = nullif(current_setting('app.auth_email', true), '')
+        AND email_verified_at IS NULL
+    );
+-- Email verification: allows status pending->active, email_verified_at set
+-- Requires valid unconsumed verification token for this user
+CREATE POLICY user_email_verify ON identity.users FOR UPDATE TO schoolos_runtime
+    USING (
+        id IN (
+            SELECT v.user_id FROM identity.email_verifications v
+            WHERE encode(v.token_hash, 'hex') = current_setting('app.verification_token_hash', true)
+              AND v.consumed_at IS NULL
+              AND v.expires_at > clock_timestamp()
+        )
+    )
+    WITH CHECK (status = 'active' AND email_verified_at IS NOT NULL);
+-- Session-authorized user lock (for password/MFA/recovery changes)
+CREATE POLICY user_session_lock ON identity.users FOR UPDATE TO schoolos_runtime
+    USING (EXISTS (
+        SELECT 1 FROM identity.sessions s
+        WHERE s.user_id = users.id
+          AND encode(s.token_hash, 'hex') = current_setting('app.token_hash', true)
+    ))
+    WITH CHECK (auth_lock_guard = false);
+
+-- Auth lock guard trigger (prevents unauthorized status/email_verified_at changes)
+CREATE FUNCTION identity.protect_user_auth_state() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.auth_lock_guard IS DISTINCT FROM OLD.auth_lock_guard
+       OR NEW.auth_lock_guard THEN
+        RAISE EXCEPTION 'authentication lock guard is immutable';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status
+       OR NEW.email_verified_at IS DISTINCT FROM OLD.email_verified_at THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM identity.email_verifications v
+            WHERE v.user_id = OLD.id
+              AND encode(v.token_hash, 'hex') = current_setting('app.verification_token_hash', true)
+              AND v.consumed_at IS NULL
+              AND v.expires_at > clock_timestamp()
+        ) THEN
+            RAISE EXCEPTION 'authentication state change requires a valid verification token';
+        END IF;
+        IF NEW.status <> 'active' OR NEW.email_verified_at IS NULL THEN
+            RAISE EXCEPTION 'email verification must activate a verified account';
+        END IF;
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER users_auth_state_guard
+    BEFORE UPDATE ON identity.users
+    FOR EACH ROW EXECUTE FUNCTION identity.protect_user_auth_state();
+
+-- Password credentials: owner read, signup insert
+CREATE POLICY password_credential_read ON identity.password_credentials FOR SELECT TO schoolos_runtime
+    USING (
+        user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        OR user_id IN (
+            SELECT u.id FROM identity.users u
+            WHERE u.email = nullif(current_setting('app.auth_email', true), '')
+        )
+    );
+CREATE POLICY password_credential_signup ON identity.password_credentials FOR INSERT TO schoolos_runtime
+    WITH CHECK (
+        current_setting('app.auth_flow', true) = 'signup'
+        AND user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+    );
+CREATE POLICY password_credential_update ON identity.password_credentials FOR UPDATE TO schoolos_runtime
+    USING (
+        user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        AND EXISTS (
+            SELECT 1 FROM identity.sessions s
+            WHERE s.user_id = user_id
+              AND encode(s.token_hash, 'hex') = current_setting('app.token_hash', true)
+        )
+    )
+    WITH CHECK (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid);
+
+-- Email verifications: owner read, signup insert, token consume
+CREATE POLICY verification_token_read ON identity.email_verifications FOR SELECT TO schoolos_runtime
+    USING (
+        user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        OR encode(token_hash, 'hex') = current_setting('app.verification_token_hash', true)
+    );
+CREATE POLICY verification_signup ON identity.email_verifications FOR INSERT TO schoolos_runtime
+    WITH CHECK (
+        current_setting('app.auth_flow', true) = 'signup'
+        AND user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+    );
+CREATE POLICY verification_consume ON identity.email_verifications FOR UPDATE TO schoolos_runtime
+    USING (encode(token_hash, 'hex') = current_setting('app.verification_token_hash', true))
+    WITH CHECK (consumed_at IS NOT NULL);
+
+-- Login challenges: owner full access, challenge token read
+CREATE POLICY login_challenge_owner ON identity.login_challenges FOR ALL TO schoolos_runtime
+    USING (
+        user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        OR encode(token_hash, 'hex') = current_setting('app.login_challenge_hash', true)
+    )
+    WITH CHECK (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid);
+
+-- TOTP secrets: owner only
+CREATE POLICY totp_secret_owner ON identity.totp_secrets FOR ALL TO schoolos_runtime
+    USING (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid);
+
+-- TOTP enrollments: owner only
+CREATE POLICY totp_enrollment_owner ON identity.totp_enrollments FOR ALL TO schoolos_runtime
+    USING (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid);
+
+-- Recovery codes: owner only
+CREATE POLICY recovery_code_owner ON identity.recovery_codes FOR ALL TO schoolos_runtime
+    USING (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid);
+
+-- Email outbox: API enqueues, worker reads/updates
+CREATE POLICY outbox_enqueue ON identity.email_outbox FOR INSERT TO schoolos_runtime
+    WITH CHECK (
+        user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+        AND recipient = nullif(current_setting('app.auth_email', true), '')
+        AND template IN ('identity.email_verification', 'identity.login_alert', 'identity.recovery_code')
+    );
+CREATE POLICY outbox_worker_read ON identity.email_outbox FOR SELECT TO schoolos_worker
+    USING (delivered_at IS NULL AND failed_at IS NULL);
+CREATE POLICY outbox_worker_update ON identity.email_outbox FOR UPDATE TO schoolos_worker
+    USING (delivered_at IS NULL AND failed_at IS NULL)
+    WITH CHECK (delivered_at IS NULL OR failed_at IS NULL);
+
+-- Auth rate limits: auth flow context required
+CREATE POLICY auth_rate_limit_access ON identity.auth_rate_limits FOR ALL TO schoolos_runtime
+    USING (current_setting('app.auth_flow', true) IN ('signup', 'login', 'verify_email', 'totp', 'recovery'))
+    WITH CHECK (current_setting('app.auth_flow', true) IN ('signup', 'login', 'verify_email', 'totp', 'recovery'));
+
+-- Identity audit: actor append only
+CREATE POLICY identity_audit_append ON audit.identity_events FOR INSERT TO schoolos_runtime
+    WITH CHECK (
+        actor_user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+    );
+
+-- Grants
+GRANT SELECT ON identity.password_credentials, identity.email_verifications,
+    identity.login_challenges, identity.totp_secrets, identity.totp_enrollments,
+    identity.recovery_codes TO schoolos_runtime;
+GRANT INSERT ON identity.users, identity.password_credentials, identity.email_verifications,
+    identity.login_challenges, identity.totp_enrollments, identity.recovery_codes,
+    identity.auth_rate_limits, identity.email_outbox, audit.identity_events TO schoolos_runtime;
+GRANT UPDATE(status, email_verified_at) ON identity.users TO schoolos_runtime;
+REVOKE UPDATE(status) ON identity.users FROM schoolos_runtime;
+GRANT UPDATE(auth_lock_guard) ON identity.users TO schoolos_runtime;
+GRANT UPDATE(consumed_at) ON identity.email_verifications, identity.login_challenges,
+    identity.recovery_codes TO schoolos_runtime;
+GRANT UPDATE(failed_attempts) ON identity.login_challenges TO schoolos_runtime;
+GRANT UPDATE(secret_ciphertext, enabled_at, last_accepted_counter) ON identity.totp_secrets TO schoolos_runtime;
+GRANT UPDATE(secret_ciphertext, expires_at) ON identity.totp_enrollments TO schoolos_runtime;
+GRANT SELECT, UPDATE ON identity.auth_rate_limits TO schoolos_runtime;
+GRANT SELECT ON identity.email_outbox TO schoolos_worker;
+GRANT UPDATE(attempts, available_at, lease_until, delivered_at, failed_at, last_error_code)
+    ON identity.email_outbox TO schoolos_worker;
+GRANT USAGE ON SCHEMA identity, audit TO schoolos_worker;
+
+-- +goose Down
+DROP TRIGGER users_auth_state_guard ON identity.users;
+DROP FUNCTION identity.protect_user_auth_state();
+
+DROP POLICY user_session_lock ON identity.users;
+DROP POLICY user_email_verify ON identity.users;
+DROP POLICY user_signup ON identity.users;
+DROP POLICY user_auth_lookup ON identity.users;
+
+DROP TABLE audit.identity_events;
+DROP TABLE identity.bootstrap_state;
+DROP TABLE identity.auth_rate_limits;
+DROP TABLE identity.email_outbox;
+DROP TABLE identity.recovery_codes;
+DROP TABLE identity.totp_enrollments;
+DROP TABLE identity.totp_secrets;
+DROP TABLE identity.login_challenges;
+DROP TABLE identity.email_verifications;
+DROP TABLE identity.password_credentials;
+
+DROP INDEX identity.users_email_unique;
+ALTER TABLE identity.users
+    DROP CONSTRAINT users_email_verification_consistent,
+    DROP CONSTRAINT users_email_normalized,
+    DROP COLUMN auth_lock_guard,
+    DROP COLUMN email_verified_at,
+    DROP COLUMN email;
+UPDATE identity.users SET status = 'disabled' WHERE status = 'pending';
+ALTER TABLE identity.users
+    DROP CONSTRAINT users_status_check,
+    ADD CONSTRAINT users_status_check CHECK (status IN ('active', 'disabled'));
+GRANT UPDATE(status) ON identity.users TO schoolos_runtime;
+
+ALTER TABLE platform.schema_version
+    DROP CONSTRAINT schema_version_version_check,
+    ADD CONSTRAINT schema_version_version_check CHECK (version IN (2, 3));
+UPDATE platform.schema_version SET version = 2;
+ALTER TABLE platform.schema_version
+    DROP CONSTRAINT schema_version_version_check,
+    ADD CONSTRAINT schema_version_version_check CHECK (version = 2);

@@ -1,0 +1,272 @@
+// Staged worker implementation; not built or runnable as an approved command.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	LeaseDuration  = 5 * time.Minute
+	MaxAttempts    = 10
+	BaseBackoff    = 10 * time.Second
+	MaxBackoff     = 10 * time.Minute
+	PollInterval   = 5 * time.Second
+	ClaimBatchSize = 10
+)
+
+type EmailPayload struct {
+	Token string `json:"token"`
+}
+
+type EmailProvider interface {
+	Send(ctx context.Context, to, subject, body string) error
+}
+
+type ConsoleEmailProvider struct{}
+
+func (ConsoleEmailProvider) Send(ctx context.Context, to, subject, body string) error {
+	slog.Info("EMAIL SENT (console)", "to", to, "subject", subject, "body", body)
+	return nil
+}
+
+type Worker struct {
+	pool       *pgxpool.Pool
+	provider   EmailProvider
+	logger     *slog.Logger
+	workerID   string
+	shutdownCh chan struct{}
+}
+
+func NewWorker(pool *pgxpool.Pool, provider EmailProvider, logger *slog.Logger) *Worker {
+	hostname, _ := os.Hostname()
+	return &Worker{
+		pool:       pool,
+		provider:   provider,
+		logger:     logger,
+		workerID:   fmt.Sprintf("%s-%d", hostname, os.Getpid()),
+		shutdownCh: make(chan struct{}),
+	}
+}
+
+func (w *Worker) Run(ctx context.Context) error {
+	ticker := time.NewTicker(PollInterval)
+	defer ticker.Stop()
+
+	w.logger.Info("Email worker started", "worker_id", w.workerID)
+
+	for {
+		select {
+		case <-ctx.Done():
+			w.logger.Info("Email worker stopping", "worker_id", w.workerID)
+			return ctx.Err()
+		case <-w.shutdownCh:
+			w.logger.Info("Email worker shutdown requested", "worker_id", w.workerID)
+			return nil
+		case <-ticker.C:
+			if err := w.processBatch(ctx); err != nil {
+				w.logger.Error("Batch processing error", "worker_id", w.workerID, "error", err)
+			}
+		}
+	}
+}
+
+func (w *Worker) Shutdown() {
+	close(w.shutdownCh)
+}
+
+type ClaimedEmail struct {
+	ID                string
+	UserID            string
+	Recipient         string
+	Template          string
+	PayloadCiphertext []byte
+	IdempotencyKey    string
+	Attempts          int
+}
+
+func (w *Worker) processBatch(ctx context.Context) error {
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		UPDATE identity.email_outbox
+		SET lease_until = now() + $1, attempts = attempts + 1
+		WHERE id IN (
+			SELECT id FROM identity.email_outbox
+			WHERE delivered_at IS NULL AND failed_at IS NULL
+			  AND available_at <= now()
+			  AND (lease_until IS NULL OR lease_until <= now())
+			  AND attempts < $2
+			ORDER BY available_at, created_at
+			LIMIT $3
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, user_id, recipient, template, payload_ciphertext, idempotency_key, attempts
+	`, LeaseDuration, MaxAttempts, ClaimBatchSize)
+	if err != nil {
+		return fmt.Errorf("claim emails: %w", err)
+	}
+	defer rows.Close()
+
+	var claimed []ClaimedEmail
+	for rows.Next() {
+		var e ClaimedEmail
+		if err := rows.Scan(&e.ID, &e.UserID, &e.Recipient, &e.Template, &e.PayloadCiphertext, &e.IdempotencyKey, &e.Attempts); err != nil {
+			return fmt.Errorf("scan claimed email: %w", err)
+		}
+		claimed = append(claimed, e)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("rows error: %w", err)
+	}
+
+	if len(claimed) == 0 {
+		return nil
+	}
+
+	w.logger.Info("Claimed emails for delivery", "worker_id", w.workerID, "count", len(claimed))
+
+	for _, email := range claimed {
+		if err := w.deliverEmail(ctx, tx, email); err != nil {
+			w.logger.Error("Failed to deliver email", "worker_id", w.workerID, "email_id", email.ID, "error", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+
+	return nil
+}
+
+func (w *Worker) deliverEmail(ctx context.Context, tx pgx.Tx, email ClaimedEmail) error {
+	var payload EmailPayload
+	if err := json.Unmarshal(email.PayloadCiphertext, &payload); err != nil {
+		w.markFailed(ctx, tx, email.ID, "invalid_payload", err)
+		return fmt.Errorf("unmarshal payload: %w", err)
+	}
+
+	var subject, body string
+	switch email.Template {
+	case "identity.email_verification":
+		subject = "Verify your SchoolOS account"
+		body = fmt.Sprintf("Your verification token: %s\n\nThis token expires in 24 hours.", payload.Token)
+	case "identity.login_alert":
+		subject = "New login to your SchoolOS account"
+		body = fmt.Sprintf("A new login was detected. If this wasn't you, please secure your account.")
+	case "identity.recovery_code":
+		subject = "Your SchoolOS recovery codes"
+		body = fmt.Sprintf("Your recovery code: %s\n\nUse this to recover your account if you lose access.", payload.Token)
+	default:
+		w.markFailed(ctx, tx, email.ID, "unknown_template", fmt.Errorf("unknown template: %s", email.Template))
+		return fmt.Errorf("unknown template: %s", email.Template)
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if err := w.provider.Send(sendCtx, email.Recipient, subject, body); err != nil {
+		w.markFailed(ctx, tx, email.ID, "provider_error", err)
+		return fmt.Errorf("send email: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE identity.email_outbox
+		SET delivered_at = now(), lease_until = NULL
+		WHERE id = $1
+	`, email.ID); err != nil {
+		return fmt.Errorf("mark delivered: %w", err)
+	}
+
+	w.logger.Info("Email delivered", "worker_id", w.workerID, "email_id", email.ID, "recipient", email.Recipient, "template", email.Template)
+	return nil
+}
+
+func (w *Worker) markFailed(ctx context.Context, tx pgx.Tx, emailID, errorCode string, err error) {
+	attempts := 0
+	_ = tx.QueryRow(ctx, `SELECT attempts FROM identity.email_outbox WHERE id = $1`, emailID).Scan(&attempts)
+
+	if attempts >= MaxAttempts {
+		if _, err := tx.Exec(ctx, `
+			UPDATE identity.email_outbox
+			SET failed_at = now(), last_error_code = $1, lease_until = NULL
+			WHERE id = $2
+		`, errorCode, emailID); err != nil {
+			w.logger.Error("Mark email permanently failed", "email_id", emailID, "error", err)
+		}
+		w.logger.Warn("Email permanently failed after max attempts", "email_id", emailID, "error_code", errorCode)
+	} else {
+		backoff := calculateBackoff(attempts)
+		nextAvailable := time.Now().Add(backoff)
+		if _, err := tx.Exec(ctx, `
+			UPDATE identity.email_outbox
+			SET available_at = $1, last_error_code = $2, lease_until = NULL
+			WHERE id = $3
+		`, nextAvailable, errorCode, emailID); err != nil {
+			w.logger.Error("Mark email for retry", "email_id", emailID, "error", err)
+		}
+		w.logger.Info("Email delivery failed, scheduled retry", "email_id", emailID, "attempt", attempts, "next_available", nextAvailable, "error_code", errorCode)
+	}
+}
+
+func calculateBackoff(attempt int) time.Duration {
+	backoff := BaseBackoff * time.Duration(1<<uint(attempt-1))
+	if backoff > MaxBackoff {
+		backoff = MaxBackoff
+	}
+	jitter := time.Duration(float64(backoff) * 0.1 * (2*float64(time.Now().UnixNano()%100)/100 - 1))
+	return backoff + jitter
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbURL := os.Getenv("WORKER_DATABASE_URL")
+	if dbURL == "" {
+		logger.Error("WORKER_DATABASE_URL is required")
+		os.Exit(1)
+	}
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		logger.Error("Failed to create database pool", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(ctx); err != nil {
+		logger.Error("Failed to ping database", "error", err)
+		os.Exit(1)
+	}
+
+	worker := NewWorker(pool, ConsoleEmailProvider{}, logger)
+
+	go func() {
+		<-ctx.Done()
+		worker.Shutdown()
+	}()
+
+	if err := worker.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		logger.Error("Worker error", "error", err)
+		os.Exit(1)
+	}
+
+	logger.Info("Email worker stopped gracefully")
+}

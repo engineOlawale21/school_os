@@ -1,0 +1,151 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-primary: 14 165 233;
+    --color-success: 22 163 74;
+    --color-warning: 234 179 8;
+    --color-danger: 220 38 38;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-surface-muted text-text antialiased;
+    font-family: 'DM Sans', system-ui, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-primary ring-offset-2;
+  }
+}
+
+@keyframes field-error-nudge {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  75% { transform: translateX(-2px); }
+}
+
+@keyframes submit-error-pulse {
+  0% { box-shadow: 0 0 0 0 rgb(220 38 38 / 0.4); }
+  65% { box-shadow: 0 0 0 6px rgb(220 38 38 / 0); }
+  100% { box-shadow: 0 0 0 0 rgb(220 38 38 / 0); }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-primary {
+    @apply btn bg-primary text-white hover:bg-primary/90 active:bg-primary;
+  }
+
+  .btn-secondary {
+    @apply btn bg-surface border border-border text-text hover:bg-surface-muted active:bg-surface-muted;
+  }
+
+  .btn-danger {
+    @apply btn bg-danger text-white hover:bg-danger/90 active:bg-danger;
+  }
+
+  .btn-ghost {
+    @apply btn bg-transparent text-text hover:bg-surface-muted active:bg-surface-muted;
+  }
+
+  .input {
+    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-text shadow-sm placeholder:text-slate-400 transition-[border-color,background-color,box-shadow] focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-surface-muted disabled:cursor-not-allowed;
+  }
+
+  .input[aria-invalid="true"] {
+    border-color: theme('colors.danger.DEFAULT');
+    background-color: theme('colors.danger.bg');
+  }
+
+  .input[aria-invalid="true"]:focus {
+    border-color: theme('colors.danger.DEFAULT');
+    --tw-ring-color: rgb(220 38 38 / 0.2);
+  }
+
+  form[data-submit-error="true"] button[type="submit"] {
+    animation: submit-error-pulse 650ms ease-out;
+  }
+
+  .label {
+    @apply block text-sm font-medium text-text mb-1;
+  }
+
+  .card {
+    @apply bg-surface border border-border rounded-lg shadow-card;
+  }
+
+  .card-header {
+    @apply px-4 py-3 border-b border-border;
+  }
+
+  .card-content {
+    @apply p-4;
+  }
+
+  .badge {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+
+  .badge-success {
+    @apply badge bg-success/10 text-success;
+  }
+
+  .badge-warning {
+    @apply badge bg-warning/10 text-warning;
+  }
+
+  .badge-danger {
+    @apply badge bg-danger/10 text-danger;
+  }
+
+  .badge-info {
+    @apply badge bg-info/10 text-info;
+  }
+
+  .link {
+    @apply text-primary hover:underline;
+  }
+}
+
+@layer utilities {
+  .animate-field-error {
+    animation: field-error-nudge 260ms ease-in-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-field-error,
+    form[data-submit-error="true"] button[type="submit"] {
+      animation: none;
+    }
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.border.DEFAULT') transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: theme('colors.border.DEFAULT');
+    border-radius: 3px;
+  }
+}

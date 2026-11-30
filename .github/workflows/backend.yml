@@ -1,0 +1,47 @@
+name: Backend foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test-admin-only
+          POSTGRES_DB: schoolos_foundation_test
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      TEST_ADMIN_DATABASE_URL: postgres://postgres:test-admin-only@localhost:55432/schoolos_foundation_test?sslmode=disable
+      TEST_DATABASE_URL: postgres://schoolos_test_app:test-only@localhost:55432/schoolos_foundation_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/api/package-lock.json
+      - name: Provision test-only database roles
+        run: psql "$TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/provision.sql
+      - name: Formatting
+        run: test -z "$(gofmt -l cmd internal migrations tests)"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race -tags=integration ./... -count=1
+      - run: go build ./...
+      - name: Validate OpenAPI and generated client contracts
+        working-directory: backend/api
+        run: |
+          npm ci
+          npm run check

@@ -1,0 +1,7 @@
+-- Disposable test cluster only. Run as its administrator before integration tests.
+CREATE ROLE schoolos_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE ROLE schoolos_test_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+    PASSWORD 'test-only' IN ROLE schoolos_runtime;
+CREATE ROLE schoolos_worker NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE ROLE schoolos_test_worker LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+    PASSWORD 'test-only' IN ROLE schoolos_worker;

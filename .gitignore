@@ -1,0 +1,8 @@
+**/.cache/
+.local/
+node_modules/
+dist/
+*.exe
+.env
+coverage.out
+typecheck.txt

@@ -1,0 +1,1206 @@
+openapi: 3.1.0
+info:
+  title: SchoolOS foundation API
+  version: 0.2.0
+  description: >-
+    Session validation, authorized school reads and audited logout. Identity
+    issuance flows are staged and return 503; not production-ready.
+servers:
+  - url: /
+security:
+  - session: []
+paths:
+  /api/v1/auth/signup:
+    post:
+      operationId: signup
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/verify-email:
+    post:
+      operationId: verifyEmail
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyEmailRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/invitations/accept:
+    post:
+      operationId: acceptInvitation
+      summary: 'Unavailable: staged invitation acceptance'
+      description: >-
+        Accepts a single-use school invitation. The invitation token determines
+        the school, email, and role. New users set a password; existing users
+        must provide their current password. The response never contains a
+        session token. Authentication routes remain globally gated until
+        release acceptance.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationAcceptanceRequest'
+      responses:
+        '200':
+          description: Invitation accepted. Sign in separately to continue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationAcceptanceResponse'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/login/challenge:
+    post:
+      operationId: loginChallenge
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/login/verify:
+    post:
+      operationId: verifyPassword
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginVerifyRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa/verify:
+    post:
+      operationId: verifyTOTP
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TOTPVerifyRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      security: []
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa/enroll:
+    post:
+      operationId: enrollMFA
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      security: []
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa/confirm:
+    post:
+      operationId: confirmMFA
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TOTPConfirmRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      security: []
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa/enrollment:
+    post:
+      operationId: beginRequiredMFAEnrollment
+      summary: 'Unavailable: staged first-factor enrollment'
+      description: >-
+        Accepts only a password-verified challenge whose role snapshot requires
+        MFA. Returns the secret for one-time display and never creates a session.
+        The route remains globally gated until identity release acceptance.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MFAEnrollmentRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa/enrollment/confirm:
+    post:
+      operationId: completeRequiredMFAEnrollment
+      summary: 'Unavailable: staged first-factor enrollment'
+      description: >-
+        Confirms the first factor against a restricted challenge, consumes that
+        challenge, and only then issues a full HttpOnly session cookie. The
+        route remains globally gated until identity release acceptance.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MFAEnrollmentConfirmRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/mfa:
+    delete:
+      operationId: disableMFA
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      security: []
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/recovery-codes:
+    post:
+      operationId: generateRecoveryCodes
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      security: []
+      x-implementation-status: staged-unavailable
+  /api/v1/auth/recover:
+    post:
+      operationId: recoverAccount
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/bootstrap/operator:
+    post:
+      operationId: bootstrapOperator
+      summary: 'Unavailable: staged identity workflow'
+      description: >-
+        Always returns 503 before executing application logic. Pending
+        authentication, security and privacy acceptance; no session is issued or
+        data mutated.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootstrapRequest'
+      responses:
+        '503':
+          $ref: '#/components/responses/Problem'
+      x-implementation-status: staged-unavailable
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: Get the authenticated user and session-bound logout CSRF token
+      responses:
+        '200':
+          description: Active user and session. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/me/schools:
+    get:
+      operationId: listMySchools
+      summary: List only active schools with an active membership for this user
+      description: >-
+        UUID-ordered keyset pagination. Membership changes may shorten a page.
+        Cursors never grant access.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 48
+            maxLength: 48
+      responses:
+        '200':
+          description: Authorized schools only; no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}:
+    get:
+      operationId: getSchool
+      summary: Read an active school's basic profile
+      description: >-
+        Authentication precedes validation. Missing, suspended and unauthorized
+        schools all return 404.
+      parameters:
+        - name: schoolId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Authorized school; no-store.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/School'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}/role-permissions:
+    get:
+      operationId: listDelegableRolePermissions
+      summary: List centrally catalogued permissions that may be granted to a custom role
+      description: Requires school.roles.read. Inactive and nondelegable permissions are never returned.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+      responses:
+        '200':
+          description: Active delegable permissions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RolePermission'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}/roles:
+    get:
+      operationId: listSchoolRoles
+      summary: List active built-in and custom roles for an authorized school
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+      responses:
+        '200':
+          description: Active school roles and effective permission keys.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SchoolRole'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createSchoolRole
+      summary: Create a custom school role using only delegable catalog permissions
+      description: Requires school.roles.manage. Creation and audit commit atomically.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - $ref: '#/components/parameters/MutationOrigin'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchoolRoleInput'
+      responses:
+        '201':
+          description: Created role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolRole'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}/roles/{roleId}:
+    put:
+      operationId: updateSchoolRole
+      summary: Replace a custom role's display name and delegable permissions
+      description: Requires school.roles.manage. Built-in roles cannot be changed.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - name: roleId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/MutationOrigin'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchoolRoleInput'
+      responses:
+        '200':
+          description: Updated role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolRole'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: revokeSchoolRole
+      summary: Revoke a custom school role without deleting history
+      description: Requires school.roles.manage. Built-in roles cannot be revoked.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - name: roleId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/MutationOrigin'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Role revoked.
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}/invitations:
+    get:
+      operationId: listSchoolInvitations
+      summary: List invitations for a school administrator
+      description: Requires school.membership.invite. Tokens and token digests are never returned.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+      responses:
+        '200':
+          description: A page of school invitations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createSchoolInvitation
+      summary: Invite a verified email to a school-scoped role
+      description: >-
+        Requires school.membership.invite and a valid session CSRF token.
+        Invitation creation, audit and encrypted email outbox enqueue commit
+        atomically. Tokens are random, stored only as digests, bound to this
+        school, email and role, and expire after 72 hours. Invitation acceptance
+        and authentication remain staged and unavailable.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - $ref: '#/components/parameters/MutationOrigin'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationInput'
+      responses:
+        '201':
+          description: Invitation created. The response never contains its token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/schools/{schoolId}/invitations/{invitationId}:
+    delete:
+      operationId: revokeSchoolInvitation
+      summary: Revoke a pending school invitation
+      description: Requires school.membership.invite. Revocation and audit commit atomically.
+      parameters:
+        - $ref: '#/components/parameters/SchoolId'
+        - name: invitationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/MutationOrigin'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204':
+          description: Invitation revoked.
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /api/v1/session:
+    delete:
+      operationId: logout
+      summary: Revoke the current session and expire its cookie
+      description: >-
+        Idempotent. Exact configured HTTPS Origin required. A cookie-bearing
+        request also requires X-CSRF-Token from GET /me. Revocation and audit
+        commit atomically. Absent/expired/revoked sessions return 204 after
+        origin/CSRF checks.
+      security:
+        - session: []
+        - {}
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uri
+        - name: X-CSRF-Token
+          in: header
+          description: Required when a session cookie is present.
+          schema:
+            type: string
+            minLength: 43
+            maxLength: 43
+      responses:
+        '204':
+          description: Cookie expired; no response body.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              description: Secure, HttpOnly, SameSite=Lax, Path=/; no Domain; Max-Age=0.
+        '403':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /health/live:
+    get:
+      operationId: liveness
+      summary: Process liveness without a database dependency
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Healthy'
+  /health/ready:
+    get:
+      operationId: readiness
+      summary: Check database access, safe runtime role and compatible schema
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Healthy'
+        '503':
+          $ref: '#/components/responses/Problem'
+components:
+  parameters:
+    SchoolId:
+      name: schoolId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MutationOrigin:
+      name: Origin
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uri
+    CSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: Session-bound token returned by GET /api/v1/me.
+      schema:
+        type: string
+        minLength: 43
+        maxLength: 43
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-schoolos_session
+      description: >-
+        Opaque base64url token, fixed maximum 8-hour expiry; server stores only
+        its SHA-256 digest.
+  responses:
+    Healthy:
+      description: Healthy
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required:
+              - status
+            properties:
+              status:
+                type: string
+                const: ok
+    Problem:
+      description: >-
+        RFC 9457 problem; status matches HTTP status. No internal error or
+        resource existence is disclosed. Every response includes X-Request-ID
+        and Cache-Control no-store.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Me:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - csrfToken
+      properties:
+        id:
+          type: string
+          format: uuid
+        csrfToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+    School:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - displayName
+        - timezone
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 100
+    SchoolPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/School'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    RolePermission:
+      type: object
+      additionalProperties: false
+      required:
+        - key
+        - description
+      properties:
+        key:
+          type: string
+          minLength: 3
+          maxLength: 128
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+    SchoolRole:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - key
+        - displayName
+        - system
+        - mfaRequired
+        - permissions
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          minLength: 2
+          maxLength: 64
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        system:
+          type: boolean
+        mfaRequired:
+          type: boolean
+        permissions:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 3
+            maxLength: 128
+    SchoolRoleInput:
+      type: object
+      additionalProperties: false
+      required:
+        - displayName
+        - permissions
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 120
+        permissions:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 3
+            maxLength: 128
+    InvitationInput:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - roleId
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 254
+        roleId:
+          type: string
+          format: uuid
+    Invitation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - email
+        - roleId
+        - roleKey
+        - roleName
+        - status
+        - createdAt
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        roleId:
+          type: string
+          format: uuid
+        roleKey:
+          type: string
+        roleName:
+          type: string
+        status:
+          type: string
+          enum: [pending, accepted, revoked, expired]
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+    InvitationPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Invitation'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - detail
+        - instance
+        - requestId
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri
+        requestId:
+          type: string
+          format: uuid
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - field
+              - code
+            properties:
+              field:
+                type: string
+                enum:
+                  - limit
+                  - cursor
+                  - schoolId
+                  - roleId
+                  - displayName
+                  - permissions
+                  - email
+                  - password
+                  - token
+                  - challengeToken
+                  - code
+                  - body
+              code:
+                type: string
+                enum:
+                  - invalid_value
+                  - required
+                  - invalid_json
+    SignupRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    SignupResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - accepted
+      properties:
+        accepted:
+          type: boolean
+    VerifyEmailRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+      properties:
+        token:
+          type: string
+          minLength: 43
+          maxLength: 43
+    InvitationAcceptanceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - password
+      properties:
+        token:
+          type: string
+          minLength: 43
+          maxLength: 43
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    InvitationAcceptanceResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - accepted
+      properties:
+        accepted:
+          type: boolean
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    LoginChallengeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - challengeToken
+      properties:
+        challengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+    LoginVerifyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - challengeToken
+        - password
+      properties:
+        challengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    LoginVerifyResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - mfaRequired
+      properties:
+        mfaChallengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+        mfaRequired:
+          type: boolean
+        mfaEnrollmentRequired:
+          type: boolean
+    TOTPVerifyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - challengeToken
+        - code
+      properties:
+        challengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+    TOTPConfirmRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+      properties:
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+    MFAEnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - challengeToken
+      properties:
+        challengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+    MFAEnrollmentConfirmRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - challengeToken
+        - code
+      properties:
+        challengeToken:
+          type: string
+          minLength: 43
+          maxLength: 43
+        code:
+          type: string
+          pattern: ^[0-9]{6}$
+    EnrollMFAResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - secret
+        - setupUri
+      properties:
+        secret:
+          type: string
+        setupUri:
+          type: string
+          format: uri
+    RecoveryCodesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - codes
+      properties:
+        codes:
+          type: array
+          items:
+            type: string
+          minItems: 10
+          maxItems: 10
+    RecoverRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - recoveryCode
+        - newPassword
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        recoveryCode:
+          type: string
+          minLength: 22
+          maxLength: 22
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+    BootstrapRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    BootstrapResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+      properties:
+        userId:
+          type: string
+          format: uuid
