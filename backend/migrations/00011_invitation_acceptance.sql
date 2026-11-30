@@ -46,15 +46,19 @@ CREATE POLICY invitation_acceptance_consume ON identity.invitations
 CREATE POLICY user_invitation_acceptance_read ON identity.users
     FOR SELECT TO schoolos_runtime USING (
         current_setting('app.auth_flow', true) = 'invitation_acceptance'
-        AND id = nullif(current_setting('app.auth_user_id', true), '')::uuid
         AND email = nullif(current_setting('app.auth_email', true), '')
         AND EXISTS (
             SELECT 1 FROM identity.invitations i
             WHERE encode(i.token_hash, 'hex') = current_setting('app.invitation_token_hash', true)
               AND i.invited_email = users.email
-              AND i.accepted_at IS NOT NULL
-              AND i.accepted_by_user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
               AND i.revoked_at IS NULL
+              AND (
+                  (i.accepted_at IS NULL AND i.expires_at > clock_timestamp())
+                  OR (
+                      i.accepted_at IS NOT NULL
+                      AND i.accepted_by_user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
+                  )
+              )
         )
     );
 
@@ -69,9 +73,8 @@ CREATE POLICY user_invitation_acceptance_insert ON identity.users
             SELECT 1 FROM identity.invitations i
             WHERE encode(i.token_hash, 'hex') = current_setting('app.invitation_token_hash', true)
               AND i.invited_email = users.email
-              AND i.accepted_at IS NOT NULL
-              AND i.accepted_by_user_id = nullif(current_setting('app.auth_user_id', true), '')::uuid
-              AND i.revoked_at IS NULL
+              AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+              AND i.expires_at > clock_timestamp()
         )
     );
 
