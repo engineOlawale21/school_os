@@ -21,6 +21,7 @@ import (
 )
 
 var ErrUnauthenticated = errors.New("unauthenticated")
+var ErrRecentAuthenticationRequired = errors.New("recent authentication required")
 var ErrInvalidCredentials = errors.New("invalid credentials")
 var ErrRateLimited = errors.New("rate limited")
 var ErrVerificationFailed = errors.New("verification failed")
@@ -45,15 +46,16 @@ type Service struct {
 }
 
 const (
-	SessionTokenBytes      = 32
-	MaxSessionLifetime     = 8 * time.Hour
-	VerificationTokenBytes = 32
-	ChallengeTokenBytes    = 32
-	RecoveryCodeBytes      = 16
-	Argon2Time             = 3
-	Argon2Memory           = 64 * 1024
-	Argon2Threads          = 4
-	Argon2KeyLen           = 32
+	SessionTokenBytes            = 32
+	MaxSessionLifetime           = 8 * time.Hour
+	VerificationTokenBytes       = 32
+	ChallengeTokenBytes          = 32
+	RecoveryCodeBytes            = 16
+	Argon2Time                   = 3
+	Argon2Memory                 = 64 * 1024
+	Argon2Threads                = 4
+	Argon2KeyLen                 = 32
+	RecentAuthenticationLifetime = 5 * time.Minute
 )
 
 const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -216,6 +218,38 @@ func (s Service) Authenticate(ctx context.Context, tx pgx.Tx, token string, excl
 		return Principal{}, fmt.Errorf("set principal context: %w", err)
 	}
 	return p, nil
+}
+
+func (s Service) RequireRecentAuthentication(ctx context.Context, tx pgx.Tx, p Principal, requireMFA bool) error {
+	var recent bool
+	err := tx.QueryRow(ctx, `WITH database_clock AS (
+		SELECT clock_timestamp() AS now
+	)
+	SELECT s.password_authenticated_at IS NOT NULL
+		AND s.password_authenticated_at <= database_clock.now
+		AND s.password_authenticated_at > database_clock.now-($3::double precision * interval '1 second')
+		AND (
+			NOT $4
+			OR (
+				s.mfa_authenticated_at IS NOT NULL
+				AND s.mfa_authenticated_at <= database_clock.now
+				AND s.mfa_authenticated_at > database_clock.now-($3::double precision * interval '1 second')
+			)
+		)
+	FROM identity.sessions s
+	CROSS JOIN database_clock
+	WHERE s.id=$1 AND s.user_id=$2`,
+		p.SessionID, p.UserID, RecentAuthenticationLifetime.Seconds(), requireMFA).Scan(&recent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthenticated
+	}
+	if err != nil {
+		return fmt.Errorf("check recent authentication: %w", err)
+	}
+	if !recent {
+		return ErrRecentAuthenticationRequired
+	}
+	return nil
 }
 
 func (s Service) Revoke(ctx context.Context, tx pgx.Tx, p Principal, requestID string) error {
@@ -431,21 +465,20 @@ func (s Service) VerifyPassword(ctx context.Context, tx pgx.Tx, challengeToken, 
 		}
 		return "", true, enrollmentRequired, nil
 	}
-	_, err = tx.Exec(ctx, `UPDATE identity.login_challenges SET consumed_at=clock_timestamp() WHERE token_hash=$1 AND consumed_at IS NULL AND password_verified_at IS NULL`, hash)
+	tag, err := tx.Exec(ctx, `UPDATE identity.login_challenges
+		SET password_verified_at=clock_timestamp(),consumed_at=clock_timestamp()
+		WHERE token_hash=$1 AND consumed_at IS NULL
+		  AND password_verified_at IS NULL AND failed_attempts < 5
+		  AND expires_at > clock_timestamp()`, hash)
 	if err != nil {
-		return "", false, false, fmt.Errorf("consume challenge: %w", err)
+		return "", false, false, fmt.Errorf("complete password challenge: %w", err)
 	}
-	sessionToken, sessionHash, err := generateToken(SessionTokenBytes)
+	if tag.RowsAffected() != 1 {
+		return "", false, false, ErrInvalidCredentials
+	}
+	sessionToken, err := s.CreateSession(ctx, tx, userID, requestID)
 	if err != nil {
-		return "", false, false, fmt.Errorf("generate session: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO identity.sessions(id,user_id,token_hash,expires_at)
-		VALUES (gen_random_uuid(),$1,$2,now()+($3 * interval '1 second'))`,
-		userID, sessionHash, int64(MaxSessionLifetime.Seconds())); err != nil {
-		return "", false, false, fmt.Errorf("create session: %w", err)
-	}
-	if err := s.Audit.IdentityEvent(ctx, tx, userID, "identity.session_created", userID, requestID, fmt.Sprintf(`{"mfa":%v}`, hasMFA)); err != nil {
-		return "", false, false, fmt.Errorf("audit session: %w", err)
+		return "", false, false, fmt.Errorf("create password session: %w", err)
 	}
 	return sessionToken, false, false, nil
 }
@@ -805,12 +838,26 @@ func (s Service) CreateSession(ctx context.Context, tx pgx.Tx, userID, requestID
 	if err != nil {
 		return "", fmt.Errorf("generate session: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO identity.sessions(id,user_id,token_hash,expires_at)
-		VALUES (gen_random_uuid(),$1,$2,now()+($3 * interval '1 second'))`,
-		userID, sessionHash, int64(MaxSessionLifetime.Seconds())); err != nil {
+	var passwordAuthenticatedAt time.Time
+	var mfaAuthenticatedAt *time.Time
+	err = tx.QueryRow(ctx, `SELECT password_verified_at,mfa_verified_at
+		FROM identity.login_challenges
+		WHERE encode(token_hash,'hex')=current_setting('app.login_challenge_hash',true)
+		  AND user_id=$1 AND consumed_at IS NOT NULL
+		  AND password_verified_at IS NOT NULL`, userID).
+		Scan(&passwordAuthenticatedAt, &mfaAuthenticatedAt)
+	if err != nil {
+		return "", fmt.Errorf("load verified challenge for session: %w", err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO identity.sessions
+		(id,user_id,token_hash,expires_at,password_authenticated_at,mfa_authenticated_at)
+		VALUES (gen_random_uuid(),$1,$2,now()+($3 * interval '1 second'),$4,$5)`,
+		userID, sessionHash, int64(MaxSessionLifetime.Seconds()), passwordAuthenticatedAt, mfaAuthenticatedAt)
+	if err != nil {
 		return "", fmt.Errorf("create session: %w", err)
 	}
-	if err := s.Audit.IdentityEvent(ctx, tx, userID, "identity.session_created", userID, requestID, "{}"); err != nil {
+	if err := s.Audit.IdentityEvent(ctx, tx, userID, "identity.session_created", userID, requestID,
+		fmt.Sprintf(`{"mfa":%v}`, mfaAuthenticatedAt != nil)); err != nil {
 		return "", fmt.Errorf("audit session: %w", err)
 	}
 	return sessionToken, nil

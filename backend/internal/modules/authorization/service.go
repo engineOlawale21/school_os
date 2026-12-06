@@ -105,6 +105,33 @@ func (s Service) ListRoles(ctx context.Context, tx pgx.Tx, actor, schoolID strin
 	return roles, nil
 }
 
+func (Service) UserRequiresMFA(ctx context.Context, tx pgx.Tx, userID string) (bool, error) {
+	var required bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1
+		FROM tenancy.memberships m
+		JOIN tenancy.membership_role_assignments a
+		  ON a.school_id=m.school_id AND a.user_id=m.user_id AND a.revoked_at IS NULL
+		JOIN authz.school_roles r
+		  ON r.school_id=a.school_id AND r.id=a.role_id AND r.revoked_at IS NULL
+		WHERE m.user_id=$1 AND m.status='active'
+		  AND (
+			r.mfa_required
+			OR EXISTS (
+				SELECT 1
+				FROM authz.role_permissions rp
+				JOIN authz.permission_catalog p ON p.permission_key=rp.permission_key
+				WHERE rp.school_id=r.school_id AND rp.role_id=r.id
+				  AND p.active AND p.requires_mfa
+			)
+		  )
+	)`, userID).Scan(&required)
+	if err != nil {
+		return false, fmt.Errorf("check user MFA policy: %w", err)
+	}
+	return required, nil
+}
+
 // ResolveInvitationRole validates that the exact role referenced by an
 // accepted invitation is still active. RLS exposes only that role under the
 // invitation token context.

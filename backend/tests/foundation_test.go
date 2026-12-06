@@ -24,6 +24,7 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	"schoolos.local/backend/internal/app"
+	"schoolos.local/backend/internal/modules/authorization"
 	"schoolos.local/backend/internal/modules/identity"
 	"schoolos.local/backend/internal/modules/tenancy"
 	"schoolos.local/backend/internal/platform/db"
@@ -143,8 +144,8 @@ func TestFoundation(t *testing.T) {
 		reset(t)
 		var version int
 		must(t, admin.QueryRow(ctx, `SELECT version FROM platform.schema_version`).Scan(&version))
-		if version != 11 {
-			t.Fatalf("schema version = %d, want 11", version)
+		if version != 12 {
+			t.Fatalf("schema version = %d, want 12", version)
 		}
 		var forcedTables int
 		must(t, admin.QueryRow(ctx, `SELECT count(*)
@@ -357,8 +358,30 @@ func TestFoundation(t *testing.T) {
 			Period: 30, Skew: 1, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA256,
 		})
 		must(t, err)
+		if _, err := authService.CompleteRequiredMFAEnrollment(ctx, challenge, "invalid", "invalid-first-mfa"); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("invalid first-factor confirmation error = %v, want invalid credentials", err)
+		}
+		challengeHash, err = identity.TokenHash(challenge)
+		must(t, err)
+		must(t, admin.QueryRow(ctx, `SELECT failed_attempts FROM identity.login_challenges WHERE token_hash=$1`, challengeHash).Scan(&failedAttempts))
+		if failedAttempts != 2 {
+			t.Fatalf("persisted first-factor failures = %d, want 2", failedAttempts)
+		}
+		var enrollmentSecrets, sessionCount int
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.totp_secrets WHERE user_id=$1`, userID).Scan(&enrollmentSecrets))
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.sessions WHERE user_id=$1`, userID).Scan(&sessionCount))
+		if enrollmentSecrets != 0 || sessionCount != 0 {
+			t.Fatalf("failed first-factor confirmation left secrets=%d sessions=%d", enrollmentSecrets, sessionCount)
+		}
 		sessionToken, err := authService.CompleteRequiredMFAEnrollment(ctx, challenge, code, "confirm-first-mfa")
 		must(t, err)
+		if replayToken, err := authService.CompleteRequiredMFAEnrollment(ctx, challenge, code, "replay-first-mfa"); !errors.Is(err, identity.ErrInvalidCredentials) || replayToken != "" {
+			t.Fatalf("first-factor challenge replay token=%q error=%v, want invalid credentials and no token", replayToken, err)
+		}
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.sessions WHERE user_id=$1`, userID).Scan(&sessionCount))
+		if sessionCount != 1 {
+			t.Fatalf("first-factor session count after replay = %d, want 1", sessionCount)
+		}
 		me, err := authService.Me(ctx, sessionToken)
 		must(t, err)
 		if me.ID != userID {
@@ -395,12 +418,125 @@ func TestFoundation(t *testing.T) {
 		if mfaMe.ID != userID {
 			t.Fatalf("MFA session principal = %s, want %s", mfaMe.ID, userID)
 		}
+		mfaSessionHash, err := identity.TokenHash(mfaSession)
+		must(t, err)
+		var passwordAuthenticatedAt time.Time
+		var mfaAuthenticatedAt *time.Time
+		must(t, admin.QueryRow(ctx, `SELECT password_authenticated_at,mfa_authenticated_at
+			FROM identity.sessions WHERE token_hash=$1`, mfaSessionHash).
+			Scan(&passwordAuthenticatedAt, &mfaAuthenticatedAt))
+		if passwordAuthenticatedAt.IsZero() || mfaAuthenticatedAt == nil {
+			t.Fatal("MFA session did not persist password and MFA authentication times")
+		}
+		replayChallenge, err := authService.LoginChallenge(ctx, email)
+		must(t, err)
+		if _, required, enrollmentRequired, err := authService.VerifyPassword(ctx, replayChallenge, password, "replay-totp-password"); err != nil || !required || enrollmentRequired {
+			t.Fatalf("replay TOTP password step required=%v enrollment=%v error=%v", required, enrollmentRequired, err)
+		}
+		if replayToken, err := authService.VerifyTOTP(ctx, replayChallenge, code, "replay-totp"); !errors.Is(err, identity.ErrInvalidCredentials) || replayToken != "" {
+			t.Fatalf("TOTP replay token=%q error=%v, want invalid credentials and no token", replayToken, err)
+		}
+		replayHash, err := identity.TokenHash(replayChallenge)
+		must(t, err)
+		must(t, admin.QueryRow(ctx, `SELECT failed_attempts FROM identity.login_challenges WHERE token_hash=$1`, replayHash).Scan(&failedAttempts))
+		if failedAttempts != 1 {
+			t.Fatalf("persisted TOTP replay failures = %d, want 1", failedAttempts)
+		}
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.sessions WHERE user_id=$1`, userID).Scan(&sessionCount))
+		if sessionCount != 2 {
+			t.Fatalf("session count after TOTP replay = %d, want 2", sessionCount)
+		}
+		_, err = admin.Exec(ctx, `WITH old_auth AS (
+			SELECT clock_timestamp()-interval '6 minutes' AS authenticated_at
+		)
+		UPDATE identity.sessions
+		SET password_authenticated_at=old_auth.authenticated_at,
+		    mfa_authenticated_at=old_auth.authenticated_at
+		FROM old_auth WHERE token_hash=$1`, mfaSessionHash)
+		must(t, err)
+		if _, err := authService.GenerateRecoveryCodes(ctx, mfaSession, "stale-step-up"); !errors.Is(err, identity.ErrRecentAuthenticationRequired) {
+			t.Fatalf("stale MFA session error = %v, want recent authentication required", err)
+		}
+		_, err = admin.Exec(ctx, `UPDATE identity.sessions SET mfa_authenticated_at=NULL WHERE token_hash=$1`, mfaSessionHash)
+		must(t, err)
+		if _, err := authService.GenerateRecoveryCodes(ctx, mfaSession, "missing-step-up-factor"); !errors.Is(err, identity.ErrRecentAuthenticationRequired) {
+			t.Fatalf("session without recent MFA error = %v, want recent authentication required", err)
+		}
+		_, err = admin.Exec(ctx, `WITH recent_auth AS (
+			SELECT clock_timestamp() AS authenticated_at
+		)
+		UPDATE identity.sessions
+		SET password_authenticated_at=recent_auth.authenticated_at,
+		    mfa_authenticated_at=recent_auth.authenticated_at
+		FROM recent_auth WHERE token_hash=$1`, mfaSessionHash)
+		must(t, err)
+		if err := authService.DisableMFA(ctx, mfaSession, "disable-required-mfa"); !errors.Is(err, authorization.ErrForbidden) {
+			t.Fatalf("disabling role-required MFA error = %v, want forbidden", err)
+		}
+		_, err = admin.Exec(ctx, `DELETE FROM identity.auth_rate_limits WHERE action='totp'`)
+		must(t, err)
+		for attempt := 0; attempt < 5; attempt++ {
+			if _, _, err := authService.EnrollMFA(ctx, mfaSession); !errors.Is(err, identity.ErrMFAAlreadyEnabled) {
+				t.Fatalf("repeat MFA enrollment attempt %d error = %v, want already enabled", attempt+1, err)
+			}
+		}
+		if _, _, err := authService.EnrollMFA(ctx, mfaSession); !errors.Is(err, identity.ErrRateLimited) {
+			t.Fatalf("MFA settings lockout error = %v, want rate limited", err)
+		}
+		_, err = admin.Exec(ctx, `DELETE FROM identity.auth_rate_limits WHERE action='totp'`)
+		must(t, err)
 		codes, err := authService.GenerateRecoveryCodes(ctx, mfaSession, "generate-recovery-codes")
 		must(t, err)
 		if len(codes) != 10 {
 			t.Fatalf("generated recovery-code count = %d, want 10", len(codes))
 		}
-		must(t, authService.Logout(ctx, mfaSession, "logout-before-mfa-mutation"))
+		replacementPassword := "replacement password long enough"
+		if err := authService.RecoverAccount(ctx, email, "invalid", replacementPassword, "invalid-recovery-code"); !errors.Is(err, identity.ErrInvalidRecoveryCode) {
+			t.Fatalf("invalid recovery code error = %v, want invalid recovery code", err)
+		}
+		if _, err := authService.Me(ctx, mfaSession); err != nil {
+			t.Fatalf("invalid recovery code revoked the existing session: %v", err)
+		}
+		must(t, authService.RecoverAccount(ctx, email, codes[0], replacementPassword, "valid-recovery-code"))
+		if err := authService.RecoverAccount(ctx, email, codes[0], password, "replayed-recovery-code"); !errors.Is(err, identity.ErrInvalidRecoveryCode) {
+			t.Fatalf("replayed recovery code error = %v, want invalid recovery code", err)
+		}
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.recovery_codes WHERE user_id=$1`, userID).Scan(&sessionCount))
+		if sessionCount != 0 {
+			t.Fatalf("recovery codes after successful recovery = %d, want 0", sessionCount)
+		}
+		if _, err := authService.Me(ctx, mfaSession); !errors.Is(err, identity.ErrUnauthenticated) {
+			t.Fatalf("session after recovery error = %v, want unauthenticated", err)
+		}
+		oldPasswordChallenge, err := authService.LoginChallenge(ctx, email)
+		must(t, err)
+		if _, _, _, err := authService.VerifyPassword(ctx, oldPasswordChallenge, password, "old-password-after-recovery"); !errors.Is(err, identity.ErrInvalidCredentials) {
+			t.Fatalf("old password after recovery error = %v, want invalid credentials", err)
+		}
+		pendingToken, required, enrollmentRequired, err = authService.VerifyPassword(ctx, oldPasswordChallenge, replacementPassword, "new-password-after-recovery")
+		must(t, err)
+		if pendingToken != "" || !required || enrollmentRequired {
+			t.Fatal("recovered account did not require its enrolled MFA factor")
+		}
+		if _, err := admin.Exec(ctx, `DELETE FROM identity.auth_rate_limits WHERE action='login'`); err != nil {
+			t.Fatal(err)
+		}
+		lockoutChallenge, err := authService.LoginChallenge(ctx, email)
+		must(t, err)
+		for attempt := 0; attempt < 5; attempt++ {
+			if _, _, _, err := authService.VerifyPassword(ctx, lockoutChallenge, "wrong password", "lockout-attempt"); !errors.Is(err, identity.ErrInvalidCredentials) {
+				t.Fatalf("failed password attempt %d error = %v, want invalid credentials", attempt+1, err)
+			}
+		}
+		if _, _, _, err := authService.VerifyPassword(ctx, lockoutChallenge, "wrong password", "lockout-blocked"); !errors.Is(err, identity.ErrRateLimited) {
+			t.Fatalf("locked challenge error = %v, want rate limited", err)
+		}
+		lockoutHash, err := identity.TokenHash(lockoutChallenge)
+		must(t, err)
+		must(t, admin.QueryRow(ctx, `SELECT failed_attempts FROM identity.login_challenges WHERE token_hash=$1`, lockoutHash).Scan(&failedAttempts))
+		if failedAttempts != 5 {
+			t.Fatalf("failed password attempts before lockout = %d, want 5", failedAttempts)
+		}
 		if _, _, err := authService.EnrollMFA(ctx, mfaSession); !errors.Is(err, identity.ErrUnauthenticated) {
 			t.Fatalf("revoked-session MFA enrollment error = %v, want unauthenticated", err)
 		}
@@ -484,6 +620,32 @@ func TestFoundation(t *testing.T) {
 		if err := flow.AcceptInvitation(ctx, newToken, newPassword, "replay-new-invitation"); !errors.Is(err, identity.ErrInvitationNotFound) {
 			t.Fatalf("invitation replay error = %v, want not found", err)
 		}
+		revokedEmail := "revoked.invitee@example.test"
+		revokedInvite, err := flow.CreateSchoolInvitation(ctx, tokenA, schoolA, identity.InvitationInput{Email: revokedEmail, RoleID: teacherRoleID}, "invite-revoked-account")
+		must(t, err)
+		revokedToken := invitationToken(t, revokedInvite)
+		must(t, flow.RevokeSchoolInvitation(ctx, tokenA, schoolA, revokedInvite.ID, "revoke-invitation"))
+		if err := flow.AcceptInvitation(ctx, revokedToken, newPassword, "accept-revoked-invitation"); !errors.Is(err, identity.ErrInvitationNotFound) {
+			t.Fatalf("revoked invitation error = %v, want not found", err)
+		}
+
+		expiredEmail := "expired.invitee@example.test"
+		expiredInvite, err := flow.CreateSchoolInvitation(ctx, tokenA, schoolA, identity.InvitationInput{Email: expiredEmail, RoleID: teacherRoleID}, "invite-expired-account")
+		must(t, err)
+		expiredToken := invitationToken(t, expiredInvite)
+		_, err = admin.Exec(ctx, `UPDATE identity.invitations
+			SET created_at=clock_timestamp()-interval '72 hours',
+			    expires_at=clock_timestamp()-interval '1 hour'
+			WHERE id=$1`, expiredInvite.ID)
+		must(t, err)
+		if err := flow.AcceptInvitation(ctx, expiredToken, newPassword, "accept-expired-invitation"); !errors.Is(err, identity.ErrInvitationNotFound) {
+			t.Fatalf("expired invitation error = %v, want not found", err)
+		}
+		var rejectedInviteUsers int
+		must(t, admin.QueryRow(ctx, `SELECT count(*) FROM identity.users WHERE email IN ($1,$2)`, revokedEmail, expiredEmail).Scan(&rejectedInviteUsers))
+		if rejectedInviteUsers != 0 {
+			t.Fatalf("revoked/expired invitations created %d user accounts, want 0", rejectedInviteUsers)
+		}
 
 		existingEmail, existingPassword := "existing.staff@example.test", "existing staff current pass"
 		existingUserID, err := flow.Signup(ctx, existingEmail, existingPassword, "create-existing-account")
@@ -525,6 +687,23 @@ func TestFoundation(t *testing.T) {
 		must(t, admin.QueryRow(ctx, `SELECT password_hash FROM identity.password_credentials WHERE user_id=$1`, existingUserID).Scan(&unchangedPasswordHash))
 		if unchangedPasswordHash != originalPasswordHash {
 			t.Fatal("invitation acceptance replaced the existing password")
+		}
+		gateChallenge, err := flow.LoginChallenge(ctx, existingEmail)
+		must(t, err)
+		gateSession, mfaRequired, enrollmentRequired, err := flow.VerifyPassword(ctx, gateChallenge, existingPassword, "gate-officer-login")
+		must(t, err)
+		if gateSession == "" || mfaRequired || enrollmentRequired {
+			t.Fatal("non-MFA role login did not issue a password-authenticated session")
+		}
+		gateSessionHash, err := identity.TokenHash(gateSession)
+		must(t, err)
+		var passwordAuthenticatedAt time.Time
+		var mfaAuthenticatedAt *time.Time
+		must(t, admin.QueryRow(ctx, `SELECT password_authenticated_at,mfa_authenticated_at
+			FROM identity.sessions WHERE token_hash=$1`, gateSessionHash).
+			Scan(&passwordAuthenticatedAt, &mfaAuthenticatedAt))
+		if passwordAuthenticatedAt.IsZero() || mfaAuthenticatedAt != nil {
+			t.Fatal("non-MFA session assurance fields were incorrect")
 		}
 	})
 	t.Run("tenant isolation and pagination", func(t *testing.T) {

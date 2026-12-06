@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -121,6 +122,10 @@ func NewServiceWithIdentityEncryptionKey(pool *pgxpool.Pool, key []byte) *Servic
 }
 
 func (s *Service) withPrincipal(ctx context.Context, token string, exclusive bool, fn func(pgx.Tx, identity.Principal) error) error {
+	return s.withPrincipalPersisting(ctx, token, exclusive, nil, fn)
+}
+
+func (s *Service) withPrincipalPersisting(ctx context.Context, token string, exclusive bool, commitErrors []error, fn func(pgx.Tx, identity.Principal) error) error {
 	if _, err := identity.TokenHash(token); err != nil {
 		return err
 	}
@@ -134,12 +139,42 @@ func (s *Service) withPrincipal(ctx context.Context, token string, exclusive boo
 		return err
 	}
 	if err := fn(tx, p); err != nil {
+		for _, commitErr := range commitErrors {
+			if errors.Is(err, commitErr) {
+				if commitError := tx.Commit(ctx); commitError != nil {
+					return fmt.Errorf("commit failed authenticated request: %w", commitError)
+				}
+				return err
+			}
+		}
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit request: %w", err)
 	}
 	return nil
+}
+
+func (s *Service) withMFASettings(ctx context.Context, token string, requireMFA bool, fn func(pgx.Tx, identity.Principal) error) error {
+	return s.withPrincipalPersisting(ctx, token, true, []error{
+		identity.ErrRateLimited,
+		identity.ErrInvalidCredentials,
+		identity.ErrMFAAlreadyEnabled,
+		identity.ErrMFANotEnrolled,
+		authorization.ErrForbidden,
+	}, func(tx pgx.Tx, p identity.Principal) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.auth_flow','totp',true),
+			set_config('app.auth_user_id',$1,true)`, p.UserID); err != nil {
+			return fmt.Errorf("set MFA settings context: %w", err)
+		}
+		if err := s.Identity.CheckRateLimit(ctx, tx, "mfa-settings:"+p.UserID, "totp", 5, 15*time.Minute); err != nil {
+			return err
+		}
+		if err := s.Identity.RequireRecentAuthentication(ctx, tx, p, requireMFA); err != nil {
+			return err
+		}
+		return fn(tx, p)
+	})
 }
 
 func (s *Service) withAuthFlow(ctx context.Context, flow string, fn func(pgx.Tx) error) error {
@@ -374,10 +409,7 @@ func (s *Service) CompleteRequiredMFAEnrollment(ctx context.Context, challengeTo
 
 func (s *Service) EnrollMFA(ctx context.Context, token string) (string, string, error) {
 	var secret, qrCode string
-	err := s.withPrincipal(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.auth_flow','totp',true)`); err != nil {
-			return fmt.Errorf("set MFA enrollment flow: %w", err)
-		}
+	err := s.withMFASettings(ctx, token, false, func(tx pgx.Tx, p identity.Principal) error {
 		var err error
 		secret, qrCode, err = s.Identity.EnrollMFA(ctx, tx, p.UserID)
 		return err
@@ -386,26 +418,27 @@ func (s *Service) EnrollMFA(ctx context.Context, token string) (string, string, 
 }
 
 func (s *Service) ConfirmMFA(ctx context.Context, token, code, requestID string) error {
-	return s.withPrincipal(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.auth_flow','totp',true)`); err != nil {
-			return fmt.Errorf("set MFA confirmation flow: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.auth_user_id',$1,true)`, p.UserID); err != nil {
-			return fmt.Errorf("set auth user: %w", err)
-		}
+	return s.withMFASettings(ctx, token, false, func(tx pgx.Tx, p identity.Principal) error {
 		return s.Identity.ConfirmMFA(ctx, tx, p.UserID, code, requestID)
 	})
 }
 
 func (s *Service) DisableMFA(ctx context.Context, token, requestID string) error {
-	return s.withPrincipal(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
+	return s.withMFASettings(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
+		required, err := s.Authorization.UserRequiresMFA(ctx, tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if required {
+			return authorization.ErrForbidden
+		}
 		return s.Identity.DisableMFA(ctx, tx, p.UserID, requestID)
 	})
 }
 
 func (s *Service) GenerateRecoveryCodes(ctx context.Context, token, requestID string) ([]string, error) {
 	var codes []string
-	err := s.withPrincipal(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
+	err := s.withMFASettings(ctx, token, true, func(tx pgx.Tx, p identity.Principal) error {
 		var err error
 		codes, err = s.Identity.GenerateRecoveryCodes(ctx, tx, p.UserID, requestID)
 		return err

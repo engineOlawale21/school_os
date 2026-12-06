@@ -46,7 +46,7 @@ func Ready(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := pool.QueryRow(ctx, `SELECT version FROM platform.schema_version`).Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version != 10 && version != 11 {
+	if version != 10 && version != 11 && version != 12 {
 		return fmt.Errorf("incompatible schema version")
 	}
 	return nil

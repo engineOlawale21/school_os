@@ -11,28 +11,25 @@ Internal Go modular-monolith foundation for PRD M01/M02. Implemented routes:
 - `DELETE /api/v1/session`: same-origin, CSRF-protected, audited logout.
 - `GET /health/live` and `GET /health/ready`.
 
-**Legacy staged identity source — disabled and not the target API:**
+**Identity API availability:**
 
-All authentication and operator-bootstrap routes below currently return **503**
-before executing application logic. The listed routes describe preserved source,
-not accepted workflows. In particular, generic public signup and public operator
-bootstrap conflict with the accepted policy and must not be enabled. See
+Authentication routes are **closed by default**. An explicit
+`APP_ENV=shared-development` plus `SCHOOL_OS_ENABLE_AUTH_TESTING=true` opts in
+only the existing password/MFA login and required-MFA enrollment routes for
+testing with test accounts. The opt-in is rejected in every other environment.
+It does not enable public signup, invitation acceptance, recovery, self-service
+MFA changes, or operator bootstrap; those routes continue to return 503. Keep
+the shared environment on test-only data, an isolated database, and a
+non-delivering email sink. This is not a production identity release. See
 [ADR 0001](../docs/adr/0001-tenancy-identity-foundation.md) and
 [tenancy/identity specification](../docs/backend/TENANCY_IDENTITY.md) for the
 accepted policy and proposed target API, and the
 [historical review findings](../docs/backend/proposals/IDENTITY_IMPLEMENTATION_REVIEW.md).
-- `POST /api/v1/auth/signup` — Register user, queue verification email
-- `POST /api/v1/auth/verify-email` — Activate account via token
-- `POST /api/v1/auth/invitations/accept` — Accept school invitation and create/activate identity plus exact role membership
-- `POST /api/v1/auth/login/challenge` — Create rate-limited login challenge
-- `POST /api/v1/auth/login/verify` — Verify password, set session cookie (or require MFA)
-- `POST /api/v1/auth/mfa/verify` — Complete MFA with TOTP, set full session
-- `POST /api/v1/auth/mfa/enroll` — Initiate TOTP enrollment (returns secret + QR code)
-- `POST /api/v1/auth/mfa/confirm` — Confirm MFA enrollment with TOTP code
-- `DELETE /api/v1/auth/mfa` — Disable MFA
-- `POST /api/v1/auth/recovery-codes` — Generate 10 single-use recovery codes
-- `POST /api/v1/auth/recover` — Recover account with recovery code + new password
-- `POST /api/v1/bootstrap/operator` — One-time initial platform operator provisioning
+- `POST /api/v1/auth/login/challenge` — test-gated rate-limited login challenge
+- `POST /api/v1/auth/login/verify` — test-gated password verification and session issuance (or restricted MFA challenge)
+- `POST /api/v1/auth/mfa/verify` — test-gated TOTP verification and session issuance
+- `POST /api/v1/auth/mfa/enrollment` and `/confirm` — test-gated required first-factor enrollment
+- All other auth routes and `POST /api/v1/bootstrap/operator` — remain unavailable (503)
 
 **Local SMTP test worker:**
 - `go run ./cmd/email-worker` processes the encrypted identity-email outbox,
@@ -92,6 +89,12 @@ mail integration.
 `https://schoolos.example`. For local development only, HTTP origins are accepted
 when the hostname is exactly `localhost` or a loopback IP (for example
 `http://localhost:3000`). `APP_BIND_ADDRESS` defaults to `127.0.0.1:8080`.
+For the isolated shared-development login test, explicitly set
+`APP_ENV=shared-development` and `SCHOOL_OS_ENABLE_AUTH_TESTING=true`. The
+server refuses to start with auth testing enabled under any other `APP_ENV`;
+leave the variable unset or `false` in every other environment. Provision
+test-only accounts through approved test setup because public account creation
+and invitation acceptance remain closed.
 Production traffic must use a trusted HTTPS reverse proxy on the same origin as
 the browser application. Do not forward arbitrary public traffic to the cleartext
 listener. Use verified TLS for remote PostgreSQL connections. There is no wildcard
@@ -175,7 +178,7 @@ npm.cmd run check
 
 `generate` validates OpenAPI 3.1 and writes
 `frontend/src/types/generated/api.d.ts`; `check` validates and fails on drift.
-Use `npm` instead of `npm.cmd` on Linux/macOS. React/Vite source is staged in
+Use `npm` instead of `npm.cmd` on Linux/macOS. React/Next.js source is staged in
 `frontend/`; it has not passed the frontend or visual acceptance gates.
 
 ## Migrations and operations
@@ -191,21 +194,27 @@ and graceful shutdown are configured. Logs contain generated request IDs, route
 templates, status and duration; never credentials, bodies or database error strings.
 Readiness checks runtime role safety and schema version as well as connectivity.
 
-Migrations 00001–00011 are present in source; schema v11 adds atomic invitation
-acceptance policies and accepted-by audit linkage. Migration 00011 and its RLS
-policies have not yet been applied or integration-tested against PostgreSQL.
+Migrations 00001–00012 are present in source. Schema v11 adds atomic invitation
+acceptance policies and accepted-by audit linkage. Schema v12 records the
+password and MFA verification times that established each session; existing
+sessions are not backfilled and therefore do not satisfy recent-authentication
+checks. MFA enrollment requires password authentication within five minutes;
+disabling MFA or replacing recovery codes requires both password and MFA
+authentication within five minutes. Users with an active role requiring MFA
+cannot disable it. PostgreSQL integration tests cover these controls, including
+stale or missing assurance, role policy, and rate limiting.
 Schema v10 adds the identity/auth tables,
 school-scoped role and permission catalog, role assignments, lifecycle states,
 role-derived MFA challenge snapshots, RLS-protected custom-role management and
 school-scoped invitation create/list/revoke operations.
-Runtime readiness requires version 10. Migrations 00006–00008 remove recursive
+Runtime readiness accepts schema versions 10 through 12. Migrations 00006–00008 remove recursive
 row-security policy lookups from custom-role writes; v7/v8 carry the successful
 application permission check into transaction-local RLS context. Migration
 00009 keeps revoked roles visible only to existing school members at RLS level;
 API list responses still filter them out, while enabling authorized revocation.
 Migration 00010 stores invitation token digests, expires them after 72 hours,
 and queues encrypted invitation email atomically with creation and audit.
-Acceptance is implemented but remains staged; this does not enable auth or
+Invitation acceptance is implemented but remains staged; this does not enable auth or
 operator-bootstrap routes. The migration
 grants `schoolos_runtime` enqueue-only access to the email outbox. If an
 independently provisioned restricted `schoolos_worker` role exists before
@@ -217,10 +226,11 @@ permissions, as well as whether MFA is enrolled; challenge consumption still
 requires the applicable password and TOTP verification timestamps. The
 school-scoped custom-role API permits only active permission-catalog entries
 explicitly marked delegable and audits mutations transactionally. Invitation
-management and transactional invite acceptance are implemented, but the
-acceptance endpoint remains unavailable pending disposable PostgreSQL/RLS
-integration review and the restricted MFA enrollment/session flow. Authentication handlers remain
-disabled. Outbox attempts are capped at ten. The
+management and transactional invite acceptance, restricted MFA enrollment, and
+session-assurance checks are implemented and covered by the disposable
+PostgreSQL integration suite. Authentication handlers remain globally disabled
+until the remaining security, privacy, provider, and release gates are reviewed.
+Outbox attempts are capped at ten. The
 local SMTP worker is implemented, but database-backed lease/retry behavior has
 not yet been integration-tested.
 
