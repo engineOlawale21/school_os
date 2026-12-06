@@ -31,6 +31,10 @@ func run() error {
 	if err != nil {
 		return errors.New("IDENTITY_ENCRYPTION_KEY must be configured as base64-encoded 32-byte key material")
 	}
+	authTestingValue := os.Getenv("SCHOOL_OS_ENABLE_AUTH_TESTING")
+	if authTestingValue != "" && authTestingValue != "true" && authTestingValue != "false" {
+		return errors.New("SCHOOL_OS_ENABLE_AUTH_TESTING must be either true or false")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -40,7 +44,15 @@ func run() error {
 		return errors.New("database initialization failed; verify role, connection and schema")
 	}
 	defer pool.Close()
-	handler, err := app.NewHandler(app.NewServiceWithIdentityEncryptionKey(pool, encryptionKey), os.Getenv("APP_ORIGIN"), logger)
+	handler, err := app.NewHandlerWithOptions(
+		app.NewServiceWithIdentityEncryptionKey(pool, encryptionKey),
+		os.Getenv("APP_ORIGIN"),
+		logger,
+		app.HandlerOptions{
+			Environment:       os.Getenv("APP_ENV"),
+			EnableAuthTesting: authTestingValue == "true",
+		},
+	)
 	if err != nil {
 		return err
 	}

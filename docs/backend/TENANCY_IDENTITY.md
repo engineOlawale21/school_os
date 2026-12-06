@@ -6,16 +6,18 @@ executable; schema v10 includes RLS-protected, audited invitation
 create/list/revoke operations and encrypted outbox delivery. The authenticated
 API lists delegable catalog permissions and school roles, creates/updates
 custom roles using only explicitly delegable permissions, and revokes roles
-without deleting history. Invitation acceptance, restricted MFA enrollment and
-session issuance remain unavailable. Authentication routes remain disabled.
+without deleting history. Invitation acceptance remains unavailable. Password/MFA login, restricted MFA
+enrollment, and session issuance are enabled only by the explicit
+shared-development test mode; authentication is closed by default.
 Production identity release gates remain open.
 
 This document records the foundation and the accepted target identity design in
 one place, summarized in [ADR 0001](../adr/0001-tenancy-identity-foundation.md).
 The legacy single-role membership column is retained for compatibility; the
-normalized role-assignment table is the target policy. The proposed identity
-and authentication flows below remain gated; only the separately described
-school-scoped custom-role API has been implemented.
+normalized role-assignment table is the target policy. The proposed identity and authentication flows below remain gated by default;
+the narrowly scoped shared-development login test mode is documented in the
+backend README. Only the separately described school-scoped custom-role API is
+generally available.
 
 Sources: PRD M01/M02/M15, AGENTS.md, backend/DEVELOPMENT.md and
 [ADR 0001](../adr/0001-tenancy-identity-foundation.md).

@@ -50,7 +50,7 @@ export interface paths {
         put?: never;
         /**
          * Unavailable: staged invitation acceptance
-         * @description Accepts a single-use school invitation. The invitation token determines the school, email, and role. New users set a password; existing users must provide their current password. The response never contains a session token. Authentication routes remain globally gated until release acceptance.
+         * @description Accepts a single-use school invitation. The invitation token determines the school, email, and role. New users set a password; existing users must provide their current password. The response never contains a session token. This route remains unavailable; the login test mode does not enable invitation acceptance.
          */
         post: operations["acceptInvitation"];
         delete?: never;
@@ -69,8 +69,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Unavailable: staged identity workflow
-         * @description Always returns 503 before executing application logic. Pending authentication, security and privacy acceptance; no session is issued or data mutated.
+         * Create a login challenge (shared-development test only)
+         * @description Enabled only when APP_ENV is shared-development and SCHOOL_OS_ENABLE_AUTH_TESTING=true. Otherwise returns 503. Uses test accounts in an isolated database; this mode does not enable public signup, invitation acceptance, recovery, or operator bootstrap.
          */
         post: operations["loginChallenge"];
         delete?: never;
@@ -89,8 +89,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Unavailable: staged identity workflow
-         * @description Always returns 503 before executing application logic. Pending authentication, security and privacy acceptance; no session is issued or data mutated.
+         * Verify password (shared-development test only)
+         * @description Enabled only when APP_ENV is shared-development and SCHOOL_OS_ENABLE_AUTH_TESTING=true. Otherwise returns 503. An account requiring MFA receives a restricted challenge and no session cookie.
          */
         post: operations["verifyPassword"];
         delete?: never;
@@ -109,8 +109,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Unavailable: staged identity workflow
-         * @description Always returns 503 before executing application logic. Pending authentication, security and privacy acceptance; no session is issued or data mutated.
+         * Verify MFA and issue a session (shared-development test only)
+         * @description Enabled only when APP_ENV is shared-development and SCHOOL_OS_ENABLE_AUTH_TESTING=true. Otherwise returns 503. A session is issued only after successful MFA verification.
          */
         post: operations["verifyTOTP"];
         delete?: never;
@@ -169,8 +169,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Unavailable: staged first-factor enrollment
-         * @description Accepts only a password-verified challenge whose role snapshot requires MFA. Returns the secret for one-time display and never creates a session. The route remains globally gated until identity release acceptance.
+         * Begin restricted first-factor MFA enrollment (shared-development test only)
+         * @description Accepts only a password-verified challenge whose role snapshot requires MFA. Returns the secret for one-time display and never creates a session. Enabled only when APP_ENV is shared-development and SCHOOL_OS_ENABLE_AUTH_TESTING=true. Otherwise returns 503.
          */
         post: operations["beginRequiredMFAEnrollment"];
         delete?: never;
@@ -189,8 +189,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Unavailable: staged first-factor enrollment
-         * @description Confirms the first factor against a restricted challenge, consumes that challenge, and only then issues a full HttpOnly session cookie. The route remains globally gated until identity release acceptance.
+         * Complete restricted first-factor MFA enrollment (shared-development test only)
+         * @description Confirms the first factor against a restricted challenge, consumes that challenge, and only then issues a full HttpOnly session cookie. The handler issues a full HttpOnly session only after successful factor confirmation. Enabled only when APP_ENV is shared-development and SCHOOL_OS_ENABLE_AUTH_TESTING=true. Otherwise returns 503.
          */
         post: operations["completeRequiredMFAEnrollment"];
         delete?: never;
@@ -760,6 +760,18 @@ export interface operations {
             };
         };
         responses: {
+            /** @description A short-lived login challenge. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginChallengeResponse"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -776,6 +788,20 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Password accepted; a session cookie is issued only when MFA is not required. */
+            200: {
+                headers: {
+                    /** @description Secure, HttpOnly, SameSite=Lax __Host-schoolos_session cookie; maximum age eight hours; only when MFA is not required. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginVerifyResponse"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -792,6 +818,20 @@ export interface operations {
             };
         };
         responses: {
+            /** @description MFA verified and session issued as a secure HttpOnly cookie. */
+            200: {
+                headers: {
+                    /** @description Secure, HttpOnly, SameSite=Lax __Host-schoolos_session cookie; maximum age eight hours. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginVerifyResponse"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -836,6 +876,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Secret and setup URI for one-time display. No session is issued. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollMFAResponse"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -852,6 +903,19 @@ export interface operations {
             };
         };
         responses: {
+            /** @description MFA confirmed and full session issued as a secure HttpOnly cookie. */
+            200: {
+                headers: {
+                    /** @description Secure, HttpOnly, SameSite=Lax __Host-schoolos_session cookie; maximum age eight hours. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginVerifyResponse"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

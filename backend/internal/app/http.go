@@ -69,6 +69,19 @@ type fieldIssue struct {
 type requestKey struct{}
 
 func NewHandler(service Backend, origin string, logger *slog.Logger) (http.Handler, error) {
+	return NewHandlerWithOptions(service, origin, logger, HandlerOptions{})
+}
+
+type HandlerOptions struct {
+	Environment       string
+	EnableAuthTesting bool
+}
+
+func NewHandlerWithOptions(service Backend, origin string, logger *slog.Logger, options HandlerOptions) (http.Handler, error) {
+	if options.EnableAuthTesting && options.Environment != "shared-development" {
+		return nil, errors.New("auth testing can only be enabled when APP_ENV is shared-development")
+	}
+
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHostname(u.Hostname()))) {
@@ -100,11 +113,13 @@ func NewHandler(service Backend, origin string, logger *slog.Logger) (http.Handl
 			next.ServeHTTP(sw, r)
 		})
 	})
-	// These staged flows have not passed identity/security acceptance. There is
-	// deliberately no deployment flag that can enable them without a code review.
+	// Most staged identity flows remain unavailable; shared-development may opt
+	// into only the login and required-MFA flow for test accounts.
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/v1/auth/") || r.URL.Path == "/api/v1/bootstrap/operator" {
+			if (strings.HasPrefix(r.URL.Path, "/api/v1/auth/") &&
+				!(options.EnableAuthTesting && isAuthTestingRoute(r.Method, r.URL.Path))) ||
+				r.URL.Path == "/api/v1/bootstrap/operator" {
 				writeProblem(w, r, http.StatusServiceUnavailable)
 				return
 			}
@@ -537,6 +552,22 @@ func NewHandler(service Backend, origin string, logger *slog.Logger) (http.Handl
 	return r, nil
 }
 
+func isAuthTestingRoute(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/api/v1/auth/login/challenge",
+		"/api/v1/auth/login/verify",
+		"/api/v1/auth/mfa/verify",
+		"/api/v1/auth/mfa/enrollment",
+		"/api/v1/auth/mfa/enrollment/confirm":
+		return true
+	default:
+		return false
+	}
+}
+
 func isLoopbackHostname(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
@@ -574,7 +605,7 @@ func respond(w http.ResponseWriter, r *http.Request, v any, err error) {
 	}
 	status := 500
 	switch {
-	case errors.Is(err, identity.ErrUnauthenticated):
+	case errors.Is(err, identity.ErrUnauthenticated), errors.Is(err, identity.ErrRecentAuthenticationRequired):
 		status = 401
 	case errors.Is(err, identity.ErrInvalidCredentials):
 		status = 401
